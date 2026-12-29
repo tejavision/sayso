@@ -426,27 +426,65 @@ def word_pieces(text: str) -> float:
         for word in _WORD_OR_SIGN.findall(_OTHER.sub("", text)))
 
 
-def that_fit(base: str, entries: list[str]) -> list[str]:
-    """Those of `entries` that the speech model still reads behind `base`. When there are too many,
-    the last ones stay, the newest words of the Dictionary. An own `base` can be long, so half of
-    the room is always for the words."""
+def _words_of_a_long_line(entry: str) -> list[str] | None:
+    """The words of one hand-edited line that holds many of them, or None for any other line.
+
+    A Dictionary file can hold many names in one line. Such a line is worth taking apart instead of
+    being passed over whole: `sayso vocab --check` already warns about lines this long. A line with
+    an `=` is one word with other spellings, and a short line stays one name even with commas in it,
+    such as `Mehta, Rao & Sons` (issue #165)."""
+    if len(entry) <= CHECK_WARN_CHARS or "=" in entry or entry.count(",") < 3:
+        return None
+    words = [word.strip() for word in entry.split(",")]
+    return [word for word in words if word]
+
+
+def _fit(base: str, entries: list[str]) -> tuple[list[str], int]:
+    """Those of `entries` that the speech model still reads behind `base`, and how many words are
+    left out. When there are too many, the last ones stay, the newest words of the Dictionary. An
+    own `base` can be long, so half of the room is always for the words."""
     room = whole = max(MODEL_READS - word_pieces(base), MODEL_READS / 2)
     kept: list[str] = []
-    for entry in reversed(entries):
+    dropped = 0
+    for position, entry in enumerate(reversed(entries)):
         pieces = word_pieces(entry) + 1       # and its comma, or the full stop behind the last
         if pieces > whole:
+            dropped += 1
             continue                          # too long by itself: it takes no other with it
+        if pieces > room:
+            words = _words_of_a_long_line(entry)
+            if words is None:
+                if len(entry) > CHECK_WARN_CHARS:
+                    dropped += 1
+                    continue                  # a long line of one word: it goes, the ones above stay
+                dropped += len(entries) - position    # this line and every one above it
+                break
+            # The newest words of a long line are worth the room the whole line would take, so the
+            # line gives its room to those and the words above it keep their place in the hint.
+            taken = 0
+            for word in reversed(words):
+                cost = word_pieces(word) + 1
+                if cost > room:
+                    continue
+                room -= cost
+                kept.append(word)
+                taken += 1
+            dropped += len(words) - taken
+            continue
         room -= pieces
-        if room < 0:
-            break
         kept.append(entry)
-    return kept[::-1]
+    return kept[::-1], dropped
+
+
+def that_fit(base: str, entries: list[str]) -> list[str]:
+    """Those of `entries` that the speech model still reads behind `base`."""
+    return _fit(base, entries)[0]
 
 
 def build_prompt(base: str, entries: list[str]) -> tuple[str, int]:
-    """`base` with those of `entries` behind it that fit, and how many do not."""
-    kept = that_fit(base, entries)
-    return (f"{base} {', '.join(kept)}." if kept else base), len(entries) - len(kept)
+    """`base` with those of `entries` behind it that fit, and how many words do not."""
+    kept, dropped = _fit(base, entries)
+    return (f"{base} {', '.join(kept)}." if kept else base), dropped
 
 
 def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
