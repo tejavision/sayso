@@ -520,3 +520,31 @@ def test_on_a_large_file_latin_aliases_take_no_room_from_the_words(tmp_path):
     assert sum(f" {w}," in before_prompt for w in words) < sum(f" {w}," in after_prompt for w in words)
     assert after_dropped < before_dropped
     assert len(vocab.prompt_terms()) == len(before_terms) - 11     # exactly the 11 Latin aliases
+
+
+def test_a_long_line_of_many_names_gives_its_room_to_its_newest_words():
+    """A hand-edited Dictionary file can hold many names in one line. That line used to end the
+    search for room, so it took every word above it out of the hint although a few of its own names
+    would have fit (#165)."""
+    long_line = ", ".join(f"Meera{n:02}" for n in range(30))
+    entries = [long_line, *(f"Word{n:02}" for n in range(10))]
+    kept = that_fit(BASE, entries)
+    prompt, dropped = build_prompt(BASE, entries)
+    assert kept[-10:] == [f"Word{n:02}" for n in range(10)]
+    assert kept[:25] == [f"Meera{n:02}" for n in range(5, 30)]
+    assert dropped == 5
+    assert word_pieces(prompt) <= MODEL_READS
+
+
+def test_a_short_line_with_commas_stays_one_name():
+    assert that_fit(BASE, ["Mehta, Rao & Sons"]) == ["Mehta, Rao & Sons"]
+
+
+def test_a_long_line_of_one_name_keeps_the_words_above_it():
+    """A line too long to fit is passed over, not the end of the hint: the words above it are older,
+    and the ones nearest the end of the file are the ones that count."""
+    long_phrase = "a name written out in one very long line with no commas in it at all"
+    entries = [long_phrase, *(f"Meera{n:02}" for n in range(40))]
+    kept = that_fit(BASE, entries)
+    assert long_phrase not in kept
+    assert kept and all(name.startswith("Meera") for name in kept)
